@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>CardiOxy Pro — Live & History</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/luxon@3.4.4/build/global/luxon.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-luxon@1.3.1"></script>
+  <style>
+    .card{background:#fff;border:1px solid #e5e7eb;border-radius:1rem;box-shadow:0 1px 2px rgba(0,0,0,.04);padding:1rem}
+    .btn{display:inline-flex;align-items:center;gap:.5rem;padding:.45rem .7rem;border:1px solid #cbd5e1;border-radius:.6rem}
+    .badge{font-size:.72rem;padding:.2rem .45rem;border-radius:.45rem;background:#f1f5f9;color:#0f172a}
+
+    /* Login button animation states */
+    .btn-login{ position:relative; overflow:hidden; min-height:42px }
+    .btn-login .label{ transition:opacity .2s }
+    .btn-login .spin, .btn-login .check{ display:none }
+    .btn-login.loading .label{ opacity:0 }
+    .btn-login.loading .spin{ display:inline-block }
+    .btn-login.success{ background:#10b981; color:white; border-color:#10b981 }
+    .btn-login.success .check{ display:inline-block }
+    .btn-login.success .spin{ display:none }
+    @keyframes spin { to { transform:rotate(360deg) } }
+    .spin{ width:18px; height:18px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:spin .8s linear infinite }
+
+    /* Fade-out of login card on success */
+    .fade-out{ animation:fadeOut .55s ease-in forwards }
+    @keyframes fadeOut { to { opacity:0; transform:scale(0.985) } }
+  </style>
+
+  <script>
+    // Time / formatting
+    luxon.Settings.defaultZone = 'Asia/Kuala_Lumpur';
+    const DISPLAY_TZ = 'Asia/Kuala_Lumpur';
+    let LIVE_WINDOW_MS = 60 * 60 * 1000; // default 1 hour
+    function isoNow(){ return luxon.DateTime.now().setZone(DISPLAY_TZ).toISO(); }
+    function isoMinus(ms){ return luxon.DateTime.now().setZone(DISPLAY_TZ).minus({ milliseconds: ms }).toISO(); }
+    function msFromISO(iso){ return luxon.DateTime.fromISO(iso,{setZone:true}).toMillis(); }
+    function labelFromISO(iso){ return luxon.DateTime.fromISO(iso,{setZone:true}).toFormat('d/M/yyyy, h:mm:ss a'); }
+
+    // --- Simple login (front-end only) ---
+    const AUTH_ID = 'PATIENT1';
+    const AUTH_PW = '1234';
+    const AUTH_KEY = 'oxy_auth_v1';
+    const API_KEY  = 'oxypulse_api_v1'; // stored API url (safe to keep)
+
+    function isAuthed(){ return sessionStorage.getItem(AUTH_KEY) === '1'; }
+    function doLogin(id,pw){
+      if (id === AUTH_ID && pw === AUTH_PW) { sessionStorage.setItem(AUTH_KEY,'1'); return true; }
+      return false;
+    }
+    function doLogout(){ sessionStorage.removeItem(AUTH_KEY); location.reload(); }
+  </script>
+</head>
+<body class="min-h-screen bg-slate-50 text-slate-800">
+
+  <!-- LOGIN PAGE -->
+  <section id="loginWrap" class="min-h-screen grid place-items-center p-4">
+    <div id="loginCard" class="w-full max-w-sm card transition-all">
+      <h1 class="text-xl font-semibold mb-4">CardiOxy Pro Login</h1>
+
+      <!-- Disable autofill and keep fields blank -->
+      <form id="loginForm" class="space-y-3" autocomplete="off">
+        <!-- fake fields to discourage browser autofill -->
+        <input type="text" class="hidden" name="__fake_user" autocomplete="username">
+        <input type="password" class="hidden" name="__fake_pass" autocomplete="new-password">
+
+        <div>
+          <label class="text-sm block mb-1">ID</label>
+          <input id="loginId" class="w-full border border-slate-300 rounded-lg px-3 py-2"
+                 placeholder="ID" autocomplete="off" name="id" value="">
+        </div>
+        <div>
+          <label class="text-sm block mb-1">Password</label>
+          <input id="loginPw" type="password" class="w-full border border-slate-300 rounded-lg px-3 py-2"
+                 placeholder="Password" autocomplete="off" name="pw" value="">
+        </div>
+
+        <button id="loginBtn" class="btn btn-login w-full justify-center" type="submit">
+          <span class="label">Sign in</span>
+          <span class="spin" aria-hidden="true"></span>
+          <span class="check text-xl" aria-hidden="true">✓</span>
+        </button>
+        <p id="loginErr" class="text-sm text-rose-600 hidden">Invalid ID or password.</p>
+      </form>
+    </div>
+  </section>
+
+  <!-- APP (hidden until login) -->
+  <section id="appWrap" class="hidden">
+    <header class="sticky top-0 z-10 bg-white/80 backdrop-blur border-b border-slate-200">
+      <div class="max-w-7xl mx-auto px-4 py-3 grid grid-cols-1 lg:grid-cols-[1fr_auto] gap-3 items-center">
+        <h1 class="text-xl md:text-2xl font-semibold">CardiOxy Pro — Live & History</h1>
+        <div class="flex flex-wrap items-center gap-2 justify-end">
+          <input id="apiInput" class="text-sm border border-slate-300 rounded-lg px-2 py-1 w-[360px]" placeholder="Paste your Apps Script /exec URL" />
+          <button id="saveApiBtn" class="btn">Save URL</button>
+          <button id="logoutBtn" class="btn">Logout</button>
+        </div>
+        <div class="flex items-center gap-2 col-span-full">
+          <input id="roomInput" list="roomsList" class="text-sm border border-slate-300 rounded-lg px-2 py-1" placeholder="room (optional)" style="width:160px">
+          <datalist id="roomsList"></datalist>
+          <label class="text-sm">Live window
+            <select id="liveWinSel" class="border border-slate-300 rounded-lg px-2 py-1 ml-1">
+              <option value="900000">15m</option>
+              <option value="1800000">30m</option>
+              <option value="3600000" selected>1h</option>
+              <option value="7200000">2h</option>
+            </select>
+          </label>
+          <label class="inline-flex items-center gap-1 text-xs"><input type="checkbox" id="auto" class="accent-slate-900" checked> Auto</label>
+          <button id="applyBtn" class="btn">Apply</button>
+          <span id="applyFeedback" class="ml-1 text-sm text-slate-500"></span>
+        </div>
+      </div>
+    </header>
+
+    <main class="max-w-7xl mx-auto p-4 space-y-6">
+      <!-- KPI CARDS -->
+      <section class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div class="card">
+          <div class="flex items-center justify-between">
+            <div>
+              <div class="text-sm text-slate-500">SpO₂</div>
+              <div class="text-3xl font-bold">
+                <span id="spo2Val">—</span><span class="text-base font-medium"> %</span>
+              </div>
+              <div class="text-xs text-slate-500" id="spo2Time">Waiting…</div>
+            </div>
+            <span id="spo2Badge" class="badge">—</span>
+          </div>
+        </div>
+        <div class="card">
+          <div class="flex items-center justify-between">
+            <div>
+              <div class="text-sm text-slate-500">Pulse Rate</div>
+              <div class="text-3xl font-bold">
+                <span id="hrVal">—</span><span class="text-base font-medium"> bpm</span>
+              </div>
+              <div class="text-xs text-slate-500" id="hrTime">Waiting…</div>
+            </div>
+            <span id="hrBadge" class="badge">—</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Live -->
+      <section class="card">
+        <div class="p-1 pb-3"><h2 class="font-semibold">Live (rolling window)</h2></div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="h-64 md:h-72">
+            <div class="text-sm font-medium mb-1">SpO₂ (%)</div>
+            <canvas id="liveSpo2"></canvas>
+          </div>
+          <div class="h-64 md:h-72">
+            <div class="text-sm font-medium mb-1">Pulse Rate (bpm)</div>
+            <canvas id="liveHr"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <!-- History -->
+      <section class="card">
+        <div class="p-1 pb-3 flex flex-wrap items-center gap-2">
+          <h2 class="font-semibold">History</h2>
+          <label class="text-sm ml-auto">From <input type="datetime-local" id="fromInput" class="border border-slate-300 rounded-lg px-2 py-1"></label>
+          <label class="text-sm">To <input type="datetime-local" id="toInput" class="border border-slate-300 rounded-lg px-2 py-1"></label>
+          <button id="last1h" class="btn">Last 1h</button>
+          <button id="last6h" class="btn">Last 6h</button>
+          <button id="last24h" class="btn">Last 24h</button>
+          <button id="loadBtn" class="btn">Load</button>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="h-64 md:h-80">
+            <div class="text-sm font-medium mb-1">SpO₂ (%)</div>
+            <canvas id="histSpo2"></canvas>
+          </div>
+          <div class="h-64 md:h-80">
+            <div class="text-sm font-medium mb-1">Pulse Rate (bpm)</div>
+            <canvas id="histHr"></canvas>
+          </div>
+        </div>
+      </section>
+    </main>
+  </section>
+
+  <script>
+  // ---------- App code (runs after login) ----------
+  let API = localStorage.getItem(API_KEY) || '';
+
+  function buildURL(params){ const u = new URL(API); Object.entries(params||{}).forEach(([k,v])=>{ if(v!=='' && v!=null) u.searchParams.set(k,v); }); u.searchParams.set('_',Date.now()); return u.toString(); }
+  function inputToISO(s){ if(!s) return ''; return s+":00+08:00"; }
+
+  // Chart factory with upgraded tooltips + labels
+  function mkChart(id, label, ymin, ymax, unit) {
+    const ctx = document.getElementById(id).getContext('2d');
+    return new Chart(ctx, {
+      type: 'line',
+      data: { datasets: [{
+        label,
+        data: [],
+        borderWidth: 2,
+        pointRadius: 0,
+        pointHoverRadius: 4,
+        hitRadius: 8,
+        showLine: true,
+        spanGaps: false,
+        tension: 0.3,
+        parsing: false
+      }]},
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'nearest', intersect: false },
+        elements: { point: { pointStyle: 'circle' } },
+        scales: {
+          x: {
+            type: 'time',
+            time: {
+              unit: 'minute',
+              tooltipFormat: 'yyyy-LL-dd HH:mm:ss',
+              displayFormats: { minute: 'HH:mm', hour: 'HH:mm' }
+            },
+            ticks: { maxTicksLimit: 7 }
+          },
+          y: { min: ymin, max: ymax }
+        },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            enabled: true,
+            displayColors: false,
+            callbacks: {
+              title(items) {
+                if (!items?.length) return '';
+                const ms = items[0].parsed.x;
+                return luxon.DateTime.fromMillis(ms).setZone(DISPLAY_TZ)
+                  .toFormat('d/M/yyyy, h:mm:ss a');
+              },
+              label(ctx) {
+                const v = ctx.parsed.y;
+                return `${label}: ${v} ${unit ?? ''}`.trim();
+              }
+            }
+          }
+        }
+      }
+    });
+  }
+
+  // charts
+  let liveSpo2, liveHr, histSpo2, histHr;
+
+  function setSeries(chart,arr){ chart.data.datasets[0].data = (arr||[]).slice().sort((a,b)=>a.x-b.x); chart.update(); }
+  function appendPoint(chart,x,y){ const D=chart.data.datasets[0].data; const nowMs=(typeof x==='number'?x:x.getTime()); D.push({x:nowMs,y}); const minX=nowMs-LIVE_WINDOW_MS; while(D.length && D[0].x<minX) D.shift(); chart.options.scales.x.min=minX; chart.options.scales.x.max=nowMs; chart.update('none'); }
+
+  async function fetchRooms(){ try{ const r=await fetch(buildURL({op:'rooms',last:2000})); const arr=await r.json(); if(Array.isArray(arr)){ const dl=document.getElementById('roomsList'); dl.innerHTML = arr.map(x=>`<option value="${x}"></option>`).join(''); } }catch(e){} }
+
+  async function fetchLatest(){
+    try{
+      const params={ from: isoMinus(LIVE_WINDOW_MS), to: isoNow() };
+      const room=(document.getElementById('roomInput').value||'').trim(); if(room) params.room=room;
+      const r=await fetch(buildURL(params));
+      const j=await r.json();
+      return Array.isArray(j)&&j.length? j[j.length-1]:null;
+    }catch(e){ return null; }
+  }
+
+  function setBadge(el,text,colour){
+    const map={slate:'bg-slate-100 text-slate-700', green:'bg-emerald-100 text-emerald-700', amber:'bg-amber-100 text-amber-700', red:'bg-rose-100 text-rose-700'};
+    el.className='badge '+(map[colour]||map.slate);
+    el.textContent=text;
+  }
+  function applyStatus(spo2,hr){
+    const spo2Badge=document.getElementById('spo2Badge');
+    const hrBadge=document.getElementById('hrBadge');
+    if(spo2<88) setBadge(spo2Badge,'Critical','red');
+    else if(spo2<92) setBadge(spo2Badge,'Low','amber');
+    else setBadge(spo2Badge,'OK','green');
+
+    if(hr<50) setBadge(hrBadge,'Brady','amber');
+    else if(hr>120) setBadge(hrBadge,'Tachy','amber');
+    else setBadge(hrBadge,'Normal','green');
+  }
+  function updateKPIs(p){
+    if(!p) return;
+    const ts = labelFromISO(p.timestamp);
+    document.getElementById('spo2Val').textContent = p.spo2;
+    document.getElementById('hrVal').textContent   = p.hr;
+    document.getElementById('spo2Time').textContent = ts;
+    document.getElementById('hrTime').textContent   = ts;
+    applyStatus(p.spo2, p.hr);
+  }
+
+  async function seedLive(){
+    try{
+      const params={ from: isoMinus(LIVE_WINDOW_MS), to: isoNow() };
+      const room=(document.getElementById('roomInput').value||'').trim(); if(room) params.room=room;
+      const r=await fetch(buildURL(params));
+      const data=await r.json();
+      if(!Array.isArray(data)) return;
+      const nowMs=Date.now();
+      const minX=nowMs-LIVE_WINDOW_MS;
+      const spo2Series=data.map(v=>({x:msFromISO(v.timestamp),y:v.spo2})).filter(p=>p.x>=minX);
+      const hrSeries  =data.map(v=>({x:msFromISO(v.timestamp),y:v.hr  })).filter(p=>p.x>=minX);
+      liveSpo2.data.datasets[0].data=spo2Series;
+      liveHr  .data.datasets[0].data=hrSeries;
+      liveSpo2.options.scales.x.min=minX; liveSpo2.options.scales.x.max=nowMs;
+      liveHr  .options.scales.x.min=minX; liveHr  .options.scales.x.max=nowMs;
+      liveSpo2.update(); liveHr.update();
+      if (data.length) updateKPIs(data[data.length-1]);
+    }catch(e){}
+  }
+
+  async function loadHistory(){
+    const fromISO=inputToISO(document.getElementById('fromInput').value);
+    const toISO=inputToISO(document.getElementById('toInput').value);
+    const params={};
+    if(fromISO) params.from=fromISO;
+    if(toISO) params.to=toISO;
+    const room=(document.getElementById('roomInput').value||'').trim(); if(room) params.room=room;
+    const r=await fetch(buildURL(params));
+    const data=await r.json();
+    setSeries(histSpo2, data.map(v=>({x:msFromISO(v.timestamp),y:v.spo2})));
+    setSeries(histHr,   data.map(v=>({x:msFromISO(v.timestamp),y:v.hr  })));
+  }
+
+  // App init (called AFTER login)
+  function appInit(){
+    const apiInput=document.getElementById('apiInput');
+    const saveApiBtn=document.getElementById('saveApiBtn');
+    const roomInput=document.getElementById('roomInput');
+    const applyBtn=document.getElementById('applyBtn');
+    const liveWinSel=document.getElementById('liveWinSel');
+    const auto=document.getElementById('auto');
+    const fromInput=document.getElementById('fromInput');
+    const toInput=document.getElementById('toInput');
+
+    // charts
+    liveSpo2 = mkChart('liveSpo2','SpO₂', 80,100,'%');
+    liveHr   = mkChart('liveHr','Pulse',  40,160,'bpm');
+    histSpo2 = mkChart('histSpo2','SpO₂', 80,100,'%');
+    histHr   = mkChart('histHr','Pulse',  40,160,'bpm');
+
+    function toLocalInput(d){ const z=n=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`; }
+
+    // Prefill URL & time
+    apiInput.value = API || '';
+    const now=new Date(), from=new Date(now.getTime()-60*60000);
+    fromInput.value=toLocalInput(from); toInput.value=toLocalInput(now);
+    liveWinSel.value=String(LIVE_WINDOW_MS);
+
+    // Events
+    saveApiBtn.addEventListener('click', async ()=>{
+      const url=(apiInput.value||'').trim(); if(!url) return;
+      API=url; localStorage.setItem(API_KEY,API);
+      await fetchRooms(); await seedLive(); await loadHistory();
+    });
+    applyBtn.addEventListener('click', async ()=>{ await seedLive(); await loadHistory(); });
+    liveWinSel.addEventListener('change', async ()=>{ LIVE_WINDOW_MS=Number(liveWinSel.value)||3600000; await seedLive(); });
+    document.getElementById('last1h').addEventListener('click',()=>{ const now=new Date(); const from=new Date(now.getTime()-60*60000); fromInput.value=toLocalInput(from); toInput.value=toLocalInput(now); loadHistory(); });
+    document.getElementById('last6h').addEventListener('click',()=>{ const now=new Date(); const from=new Date(now.getTime()-6*60*60000); fromInput.value=toLocalInput(from); toInput.value=toLocalInput(now); loadHistory(); });
+    document.getElementById('last24h').addEventListener('click',()=>{ const now=new Date(); const from=new Date(now.getTime()-24*60*60000); fromInput.value=toLocalInput(from); toInput.value=toLocalInput(now); loadHistory(); });
+    document.getElementById('logoutBtn').addEventListener('click', doLogout);
+
+    // If URL is already saved, auto-load
+    (async ()=>{
+      if(API){ await fetchRooms(); await seedLive(); await loadHistory(); }
+      setInterval(async ()=>{
+        if(!auto.checked) return;
+        const p = await fetchLatest();
+        if(!p) return;
+        appendPoint(liveSpo2, msFromISO(p.timestamp), p.spo2);
+        appendPoint(liveHr,   msFromISO(p.timestamp), p.hr);
+        updateKPIs(p);
+      }, 5000);
+    })();
+  }
+
+  // Gate app behind login + animation
+  document.addEventListener('DOMContentLoaded',()=>{
+    const loginWrap = document.getElementById('loginWrap');
+    const loginCard = document.getElementById('loginCard');
+    const appWrap   = document.getElementById('appWrap');
+    const loginForm = document.getElementById('loginForm');
+    const loginErr  = document.getElementById('loginErr');
+    const loginBtn  = document.getElementById('loginBtn');
+    const idEl      = document.getElementById('loginId');
+    const pwEl      = document.getElementById('loginPw');
+
+    // ensure blank at load (no prefill)
+    idEl.value = '';
+    pwEl.value = '';
+
+    function showApp(){
+      loginWrap.classList.add('hidden');
+      appWrap.classList.remove('hidden');
+      appInit();
+    }
+
+    if (isAuthed()) {
+      showApp();
+    } else {
+      loginWrap.classList.remove('hidden');
+      appWrap.classList.add('hidden');
+
+      loginForm.addEventListener('submit', (e)=>{
+        e.preventDefault();
+        loginErr.classList.add('hidden');
+
+        const id = idEl.value.trim();
+        const pw = pwEl.value;
+
+        // start loading animation
+        loginBtn.classList.add('loading');
+        loginBtn.querySelector('.label').textContent = 'Signing in…';
+
+        // Simulate async check (quick delay looks nicer)
+        setTimeout(()=>{
+          const ok = doLogin(id,pw);
+          if (ok) {
+            // success state
+            loginBtn.classList.remove('loading');
+            loginBtn.classList.add('success');
+            loginBtn.querySelector('.label').textContent = 'Welcome';
+            // fade out card, then show app
+            loginCard.classList.add('fade-out');
+            setTimeout(()=>{ showApp(); }, 550);
+          } else {
+            loginBtn.classList.remove('loading');
+            loginBtn.querySelector('.label').textContent = 'Sign in';
+            loginErr.classList.remove('hidden');
+            pwEl.value = ''; // clear pw
+            pwEl.focus();
+          }
+        }, 450);
+      });
+    }
+  });
+  </script>
+</body>
+</html>
